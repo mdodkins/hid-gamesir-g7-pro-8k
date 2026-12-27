@@ -42,6 +42,14 @@ module parameter `poll_interval_ms`, for example to 60000.
 
 shows what is pressed, in PS4 and Xbox mode, until stopped with Ctrl+C.
 
+## Mode notifications
+
+    make notifier
+
+installs a small program for the current user that shows a notification when the
+controller is switched to another mode. It starts at the next login.
+`make uninstall-notifier` removes it.
+
 ## Develop
 
     make unit    # report decoding, in user space

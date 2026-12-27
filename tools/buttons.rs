@@ -2,10 +2,13 @@
 
 //! Prints what is pressed on the controller, in PS4 and Xbox mode.
 
+mod controller;
+
+use controller::{battery, entries, read};
 use std::{
     collections::HashMap,
     ffi::{c_int, c_ulong},
-    fs::{self, File},
+    fs::File,
     io::{self, Read},
     os::fd::AsRawFd,
     path::{Path, PathBuf},
@@ -117,21 +120,6 @@ fn message(name: &str, pressed: bool) -> String {
     format!("{name} {}", if pressed { "pressed" } else { "released" })
 }
 
-fn read(path: PathBuf) -> String {
-    fs::read_to_string(path)
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
-}
-
-fn entries(path: impl AsRef<Path>) -> impl Iterator<Item = PathBuf> {
-    fs::read_dir(path)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-}
-
 /// Finds the gamepad: its mode and its directory in `/sys/class/input`.
 fn find() -> Option<(Mode, PathBuf)> {
     entries("/sys/class/input").find_map(|path| {
@@ -147,14 +135,6 @@ fn find() -> Option<(Mode, PathBuf)> {
         let word = u64::from_str_radix(keys.split(' ').rev().nth(0x130 / 64)?, 16).ok()?;
         (is_event && word >> (0x130 % 64) & 1 == 1).then_some((mode, path))
     })
-}
-
-/// The battery level our driver shows in Xbox mode.
-fn battery() -> Option<String> {
-    let supply = entries("/sys/class/power_supply")
-        .find(|path| read(path.join("model_name")) == "G7 Pro 8K")?;
-    let [capacity, status] = ["capacity", "status"].map(|name| read(supply.join(name)));
-    Some(format!("{capacity}% ({})", status.to_lowercase()))
 }
 
 extern "C" {

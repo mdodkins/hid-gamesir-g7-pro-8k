@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=GameSir mode notifier
+Comment=Shows a notification when the controller is switched to another mode
+Exec=@NOTIFIER@
+Icon=input-gamepad
+NoDisplay=true
