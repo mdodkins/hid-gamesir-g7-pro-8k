@@ -14,6 +14,8 @@ pub(crate) struct State {
     pub(crate) gyro: [i16; 3],
     pub(crate) accel: [i16; 3],
     pub(crate) timestamp: u16,
+    /// The flat buttons underneath: left, right.
+    pub(crate) grips: [bool; 2],
 }
 
 /// Directions of the D-pad, clockwise from the top.
@@ -51,6 +53,7 @@ impl State {
             timestamp: word(report, 10) as u16,
             gyro: [13, 15, 17].map(|offset| word(report, offset)),
             accel: [19, 21, 23].map(|offset| word(report, offset)),
+            grips: [false; 2],
         })
     }
 }
@@ -173,9 +176,10 @@ mod tests {
     use super::*;
 
     /// Captured from the controller at rest.
-    const AT_REST: [u8; 25] = [
+    const AT_REST: [u8; 40] = [
         0x01, 0x80, 0x80, 0x80, 0x80, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x95, 0x0d, 0x00, 0xfd, 0xff,
-        0x00, 0x00, 0x01, 0x00, 0xb1, 0x01, 0xc5, 0x1f, 0x1e, 0xff,
+        0x00, 0x00, 0x01, 0x00, 0xb1, 0x01, 0xc5, 0x1f, 0x1e, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x80, 0, 0, 0, 0x80,
     ];
 
     /// Captured from the controller.
@@ -200,6 +204,7 @@ mod tests {
             gyro: [-3, 0, 1],
             accel: [433, 8133, -226],
             timestamp: 0x0d95,
+            grips: [false; 2],
         };
         assert_eq!(State::parse(&report()), Some(expected));
     }
@@ -235,6 +240,24 @@ mod tests {
         assert_eq!(State::parse(&report).unwrap().buttons, 1 << 12);
         report[5..8].copy_from_slice(&[0x0f, 0x00, 0xfe]); // touchpad and counter
         assert_eq!(State::parse(&report).unwrap().buttons, 0);
+    }
+
+    #[test]
+    fn tells_the_flat_buttons_apart() {
+        // Captured from the controller.
+        const LEFT: [u8; 4] = [0x16, 0x1d, 0xd1, 0x2a];
+        const RIGHT: [u8; 4] = [0x17, 0x2c, 0xe6, 0x2a];
+        const NONE: [u8; 4] = [0x80, 0, 0, 0];
+        for (touches, expected) in [
+            ([LEFT, NONE], [true, false]),
+            ([RIGHT, NONE], [false, true]),
+            ([LEFT, RIGHT], [true, true]),
+            ([NONE, RIGHT], [false, true]),
+        ] {
+            let mut report = report();
+            report[35..43].copy_from_slice(&touches.concat());
+            assert_eq!(State::parse(&report).unwrap().grips, expected);
+        }
     }
 
     #[test]
