@@ -52,6 +52,11 @@ Neither kind of test needs root or touches the running kernel.
 | to controller | `0f f2`, padded to 64 bytes | Send state reports for two seconds |
 | from controller | `12 ...`, 64 bytes | Byte 36: level in percent. Byte 30, bit 4: on external power |
 
+PS4 mode (`054c:09cc`) has no counterpart to this. There the controller ignores
+the request, sends a battery field of zero when wireless, and none of its
+readable feature reports contains the level. In report `0x12` the byte `64` is
+part of a Bluetooth address, not a level of 100%.
+
 The position of the level was found by the
 [Deadband](https://github.com/broroeror/deadband) project.
 
