@@ -35,6 +35,12 @@ kernel update. `sudo make uninstall` removes it.
 In Xbox mode the level is requested every 30 seconds. To change that, set the
 module parameter `poll_interval_ms`, for example to 60000.
 
+## Test the buttons
+
+    make buttons
+
+shows what is pressed, in PS4 and Xbox mode, until stopped with Ctrl+C.
+
 ## Develop
 
     make unit    # report decoding, in user space
