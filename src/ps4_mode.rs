@@ -4,7 +4,8 @@
 //! battery is almost empty.
 //!
 //! Takes the place of the PlayStation driver, and looks the same to games. It just
-//! has no battery, and leaves out the touchpad and light, which the controller lacks.
+//! has no battery, touchpad or light, and turns the touches that the flat buttons
+//! underneath imitate into buttons.
 
 use crate::{
     bindings::*,
@@ -29,10 +30,10 @@ kernel::module_device_table!("hid", MODULE_PS4_TABLE, PS4_TABLE);
 /// Tells the controller from a real DualShock 4, which has the same USB ID.
 const MANUFACTURER: &[u8] = b"Guangzhou Chicken Run";
 
-/// In the order of [`State::buttons`].
-const BUTTONS: [u32; 13] = [
+/// In the order of [`State::buttons`], followed by [`State::grips`].
+const BUTTONS: [u32; 15] = [
     BTN_WEST, BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_TL, BTN_TR, BTN_TL2, BTN_TR2, BTN_SELECT,
-    BTN_START, BTN_THUMBL, BTN_THUMBR, BTN_MODE,
+    BTN_START, BTN_THUMBL, BTN_THUMBR, BTN_MODE, BTN_GRIPL, BTN_GRIPR,
 ];
 const STICKS: [u32; 4] = [ABS_X, ABS_Y, ABS_RX, ABS_RY];
 const TRIGGERS: [u32; 2] = [ABS_Z, ABS_RZ];
@@ -163,8 +164,10 @@ impl hid::Driver for Ps4Mode {
             for (code, value) in HAT.into_iter().zip(state.hat) {
                 frame.axis(code, value.into());
             }
-            for (bit, code) in BUTTONS.into_iter().enumerate() {
-                frame.key(code, state.buttons & 1 << bit != 0);
+            let buttons = (0..13).map(|bit| state.buttons & 1 << bit != 0);
+            let pressed = Iterator::chain(buttons, state.grips);
+            for (code, pressed) in BUTTONS.into_iter().zip(pressed) {
+                frame.key(code, pressed);
             }
         });
         let microseconds = self.clock.advance(state.timestamp);

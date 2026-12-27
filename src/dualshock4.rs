@@ -53,9 +53,21 @@ impl State {
             timestamp: word(report, 10) as u16,
             gyro: [13, 15, 17].map(|offset| word(report, offset)),
             accel: [19, 21, 23].map(|offset| word(report, offset)),
-            grips: [false; 2],
+            grips: grips(report),
         })
     }
+}
+
+/// Each flat button imitates a finger on its side of the touchpad.
+fn grips(report: &[u8; 64]) -> [bool; 2] {
+    const MIDDLE: u16 = 1920 / 2;
+    let touches = [35, 39].map(|offset| {
+        let touching = report[offset] & 0x80 == 0;
+        let x = u16::from_le_bytes([report[offset + 1], report[offset + 2] & 0x0f]);
+        touching.then_some(x)
+    });
+    let touched = |right| touches.iter().flatten().any(|&x| (x >= MIDDLE) == right);
+    [touched(false), touched(true)]
 }
 
 fn word(report: &[u8], offset: usize) -> i16 {

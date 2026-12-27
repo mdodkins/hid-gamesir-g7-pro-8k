@@ -30,6 +30,8 @@ const PS4_MODE: Model =
     Model::dualshock4("Guangzhou Chicken Run Network Technology Co., Ltd. Wireless Controller");
 const REAL_DUALSHOCK4: Model =
     Model::dualshock4("Sony Interactive Entertainment Wireless Controller");
+/// `BTN_GRIPL` and `BTN_GRIPR`.
+const GRIPS: [u16; 2] = [0x224, 0x225];
 const MOTION: &str = " Motion Sensors";
 const POLL: Duration = Duration::from_millis(500);
 
@@ -60,7 +62,7 @@ const CALIBRATION: [u8; 37] = [
     0x20, 0x8e, 0xdf, 0x01, 0x00,
 ];
 
-/// Report of the real controller at rest in PS4 mode, up to the first unused byte.
+/// Report of the real controller at rest in PS4 mode, up to the last byte in use.
 const AT_REST: [u8; 40] = [
     0x01, 0x80, 0x80, 0x80, 0x80, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x95, 0x0d, 0x00, 0xfd, 0xff, 0x00,
     0x00, 0x01, 0x00, 0xb1, 0x01, 0xc5, 0x1f, 0x1e, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0,
@@ -365,7 +367,6 @@ impl Input {
             "id/version",
             "properties",
             "capabilities/ev",
-            "capabilities/key",
             "capabilities/abs",
             "capabilities/msc",
             "capabilities/ff",
@@ -379,6 +380,22 @@ impl Input {
             description.push(format!("axis {axis}: {ret} {info:?}"));
         }
         description
+    }
+
+    /// Codes of all keys the device has.
+    fn keys(&self) -> Vec<u16> {
+        let bits = read(&self.path.join("capabilities/key"));
+        let words = bits
+            .split(' ')
+            .rev()
+            .map(|word| u64::from_str_radix(word, 16).unwrap());
+        words
+            .enumerate()
+            .flat_map(|(i, word)| {
+                let set = (0..64).filter(move |bit| word >> bit & 1 == 1);
+                set.map(move |bit| (i * 64 + bit) as u16)
+            })
+            .collect()
     }
 
     /// Reads all available events, sorted within each frame as their order has no meaning.
@@ -563,13 +580,18 @@ fn plug_in_both_dualshock4s() -> [Controller; 2] {
     [PS4_MODE, REAL_DUALSHOCK4].map(|model| Controller::plug_in(model, Reply::Silence))
 }
 
-/// Games must not notice that another driver is in charge.
+/// Apart from the flat buttons, games must not notice that another driver is in charge.
 fn looks_like_a_real_dualshock4() {
     let pads = plug_in_both_dualshock4s();
     assert_eq!(pads[0].driver(), PS4_DRIVER);
     for suffix in ["", MOTION] {
-        let [ours, real] = pads.each_ref().map(|pad| pad.input(suffix).description());
-        assert_eq!(ours, real);
+        let [ours, real] = pads.each_ref().map(|pad| pad.input(suffix));
+        assert_eq!(ours.description(), real.description());
+        let mut keys = real.keys();
+        if suffix.is_empty() {
+            keys.extend(GRIPS); // after all others, as some games go by the order
+        }
+        assert_eq!(ours.keys(), keys);
     }
 }
 
@@ -627,6 +649,28 @@ fn with(offset: usize, bytes: &[u8]) -> Vec<u8> {
     let mut report = padded(&AT_REST, 64);
     report[offset..offset + bytes.len()].copy_from_slice(bytes);
     report
+}
+
+fn passes_on_the_flat_buttons_in_ps4_mode() {
+    let pad = Controller::plug_in(PS4_MODE, Reply::Silence);
+    let gamepad = pad.input("");
+    const NONE: &[u8] = &[0x80];
+    const LEFT: &[u8] = &[0x16, 0x1d, 0xd1, 0x2a];
+    const RIGHT: &[u8] = &[0x17, 0x2c, 0xe6, 0x2a];
+    for (touch, code, value) in [
+        (LEFT, GRIPS[0], 1),
+        (NONE, GRIPS[0], 0),
+        (RIGHT, GRIPS[1], 1),
+        (NONE, GRIPS[1], 0),
+    ] {
+        let report = with(35, touch).try_into().unwrap();
+        eventually("flat button", || {
+            pad.send(&report);
+            thread::sleep(Duration::from_millis(10));
+            let events = gamepad.frames().concat();
+            events.contains(&(1, code, value)).then_some(())
+        });
+    }
 }
 
 fn rumbles_like_a_real_dualshock4() {
@@ -825,6 +869,10 @@ fn main() {
         (
             "looks like a real DualShock 4",
             looks_like_a_real_dualshock4,
+        ),
+        (
+            "passes on the flat buttons in PS4 mode",
+            passes_on_the_flat_buttons_in_ps4_mode,
         ),
         (
             "plays like a real DualShock 4",

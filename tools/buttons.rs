@@ -66,6 +66,8 @@ impl Decoder {
             (0x13c, _) => "Logo (home)",
             (0x13d, _) => "Left stick click",
             (0x13e, _) => "Right stick click",
+            (0x224, _) => "Left flat button",
+            (0x225, _) => "Right flat button",
             _ => return Some(format!("Unknown button {code:#x}: {value}")),
         };
         Some(message(name, value != 0))
@@ -113,24 +115,6 @@ impl Decoder {
 
 fn message(name: &str, pressed: bool) -> String {
     format!("{name} {}", if pressed { "pressed" } else { "released" })
-}
-
-/// Whether the left and right flat buttons underneath are pressed.
-///
-/// In PS4 mode each imitates a finger on one side of a touchpad.
-fn flat_buttons(report: &[u8]) -> Option<[bool; 2]> {
-    const MIDDLE: u16 = 1920 / 2;
-    if report.len() != 64 || report[0] != 0x01 {
-        return None;
-    }
-    let mut pressed = [false; 2];
-    for point in report[35..43].chunks_exact(4) {
-        if point[0] & 0x80 == 0 {
-            let x = u16::from_le_bytes([point[1], point[2] & 0x0f]);
-            pressed[usize::from(x >= MIDDLE)] = true;
-        }
-    }
-    Some(pressed)
 }
 
 fn read(path: PathBuf) -> String {
@@ -189,22 +173,6 @@ fn axis_ranges(device: &File) -> HashMap<u16, (i32, i32)> {
         .collect()
 }
 
-/// Prints presses of the flat buttons until the controller is gone.
-fn watch_flat_buttons(mut device: File) {
-    let (mut report, mut last) = ([0; 64], [false; 2]);
-    while let Ok(size) = device.read(&mut report) {
-        let Some(pressed) = flat_buttons(&report[..size]) else {
-            continue;
-        };
-        for (side, name) in ["Left flat button", "Right flat button"].iter().enumerate() {
-            if pressed[side] != last[side] {
-                println!("{}", message(name, pressed[side]));
-            }
-        }
-        last = pressed;
-    }
-}
-
 /// Prints what is pressed until the controller is gone.
 fn watch(mode: Mode, path: &Path) -> io::Result<()> {
     let mut device = File::open(Path::new("/dev/input").join(path.file_name().unwrap()))?;
@@ -216,16 +184,6 @@ fn watch(mode: Mode, path: &Path) -> io::Result<()> {
             println!("\nConnected in Xbox mode. Battery: {battery}");
         }
     }
-    if mode == Mode::Ps4 {
-        let hidraw = entries(path.join("device/device/hidraw")).next();
-        let hidraw =
-            hidraw.and_then(|path| File::open(Path::new("/dev").join(path.file_name()?)).ok());
-        match hidraw {
-            Some(device) => drop(thread::spawn(|| watch_flat_buttons(device))),
-            None => println!("The flat buttons cannot be shown: no access to hidraw."),
-        }
-    }
-
     let mut decoder = Decoder::new(mode, axis_ranges(&device));
     let mut event = [0; 24]; // struct input_event
     while device.read_exact(&mut event).is_ok() {
@@ -285,6 +243,13 @@ mod tests {
             check(&mut decoder, EV_KEY, x, 0, Some("X (square) released"));
             check(&mut decoder, EV_KEY, y, 1, Some("Y (triangle) pressed"));
             check(&mut decoder, EV_KEY, 0x13c, 1, Some("Logo (home) pressed"));
+            check(
+                &mut decoder,
+                EV_KEY,
+                0x224,
+                1,
+                Some("Left flat button pressed"),
+            );
         }
     }
 
@@ -309,26 +274,5 @@ mod tests {
         check(&mut decoder, EV_ABS, 0, 128, Some("Left stick centred"));
         check(&mut decoder, EV_ABS, 17, 1, Some("D-pad down"));
         check(&mut decoder, EV_ABS, 17, 0, Some("D-pad centred"));
-    }
-
-    #[test]
-    fn tells_the_flat_buttons_apart() {
-        // As captured; a point is four bytes.
-        const LEFT: [u8; 4] = [0x16, 0x1d, 0xd1, 0x2a];
-        const RIGHT: [u8; 4] = [0x17, 0x2c, 0xe6, 0x2a];
-        const NONE: [u8; 4] = [0x80, 0, 0, 0];
-        for (points, expected) in [
-            ([NONE, NONE], [false, false]),
-            ([LEFT, NONE], [true, false]),
-            ([RIGHT, NONE], [false, true]),
-            ([LEFT, RIGHT], [true, true]),
-            ([NONE, RIGHT], [false, true]),
-        ] {
-            let mut report = [0; 64];
-            report[0] = 0x01;
-            report[35..43].copy_from_slice(&points.concat());
-            assert_eq!(flat_buttons(&report), Some(expected));
-        }
-        assert_eq!(flat_buttons(&[0x01; 10]), None);
     }
 }

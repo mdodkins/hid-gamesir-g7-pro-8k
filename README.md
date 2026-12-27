@@ -14,9 +14,9 @@ driver there and looks the same to games, but leaves out the battery, the
 touchpad and the light. Real DualShock 4 controllers have the same USB ID; they
 are told apart by the manufacturer's name and left to the PlayStation driver.
 
-The controller has no touchpad, but in PS4 mode the two flat buttons underneath
-imitate touches on the left and right of one. Only programs that read the
-controller through hidraw notice that. The microphone button sends nothing.
+In PS4 mode the controller sends the two flat buttons underneath as touches on the
+left and right of a touchpad. The driver turns them into the buttons `BTN_GRIPL`
+and `BTN_GRIPR`. In Xbox mode they do nothing until assigned on the controller.
 
 Hold **View + Menu** for two seconds to switch between Xbox, Switch and PS4 mode.
 
