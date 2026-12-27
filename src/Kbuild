@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m := hid_gamesir_g7_pro_8k.o
+
+# Only items missing from the kernel crate are generated; other types they
+# mention come from kernel::bindings, so the two sets are interchangeable.
+bindgen-items := hid_device hid_driver hid_report_type hid_class_request \
+	__hid_register_driver hid_unregister_driver hid_open_report \
+	hid_hw_start hid_hw_stop hid_hw_open hid_hw_close \
+	hid_hw_output_report hid_hw_raw_request \
+	power_supply_config power_supply_desc power_supply_property \
+	power_supply_propval power_supply_type power_supply_register \
+	power_supply_unregister power_supply_changed power_supply_get_drvdata \
+	POWER_SUPPLY_STATUS_.* POWER_SUPPLY_SCOPE_.*
+
+quiet_cmd_bindgen_hid = BINDGEN $@
+      cmd_bindgen_hid = $(BINDGEN) $< --rust-target 1.85 --use-core \
+	--ctypes-prefix ffi --no-layout-tests --no-doc-comments \
+	--no-derive-debug --no-recursive-allowlist \
+	$(addprefix --allowlist-item=,$(bindgen-items)) -o $@ -- \
+	--target=x86_64-linux-gnu -w -std=gnu11 -fms-extensions -fshort-wchar \
+	-fno-builtin -mcmodel=kernel $(filter -D%,$(KBUILD_CFLAGS)) \
+	$(NOSTDINC_FLAGS) $(LINUXINCLUDE) \
+	$(KBUILD_CPPFLAGS) -DMODULE -D__BINDGEN__ -DKBUILD_MODNAME='"bindings"'
+
+$(obj)/bindings_generated.rs: $(src)/bindings_helper.h FORCE
+	$(call if_changed,bindgen_hid)
+
+$(obj)/hid_gamesir_g7_pro_8k.o: $(obj)/bindings_generated.rs
+targets += bindings_generated.rs
