@@ -1,0 +1,12 @@
+/build/
+/src/bindings_generated.rs
+*.o
+*.ko
+*.mod
+*.mod.c
+*.rmeta
+.*.cmd
+.*.d
+Module.symvers
+modules.order
+.module-common.o
