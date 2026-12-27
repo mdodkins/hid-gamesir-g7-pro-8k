@@ -11,7 +11,18 @@
 pub(crate) const REPORT_SIZE: usize = 64;
 
 /// Asks the controller to stream state reports for two seconds.
-pub(crate) const KEEPALIVE: [u8; REPORT_SIZE] = [0; REPORT_SIZE];
+pub(crate) const KEEPALIVE: [u8; REPORT_SIZE] = {
+    let mut report = [0; REPORT_SIZE];
+    report[0] = 0x0f;
+    report[1] = 0xf2;
+    report
+};
+
+/// Report ID of the state report.
+const STATE_REPORT: u8 = 0x12;
+
+/// Consecutive unanswered requests after which the level counts as unknown.
+const MAX_MISSES: u8 = 3;
 
 /// A battery reading sent by the controller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,29 +35,53 @@ pub(crate) struct Reading {
 
 impl Reading {
     /// Decodes a report, or returns `None` if it holds no valid battery level.
-    pub(crate) fn parse(_report: &[u8]) -> Option<Self> {
-        None
+    pub(crate) fn parse(report: &[u8]) -> Option<Self> {
+        let (&STATE_REPORT, &capacity @ 0..=100) = (report.first()?, report.get(36)?) else {
+            return None;
+        };
+        Some(Self {
+            capacity,
+            // Which of the two flags is used depends on the edition.
+            external_power: report[30] & 0x10 != 0 || report[35] & 0x01 != 0,
+        })
     }
 
     /// Packs an optional reading into an integer, so it can be stored atomically.
-    pub(crate) fn pack(_reading: Option<Self>) -> i32 {
-        0
+    pub(crate) fn pack(reading: Option<Self>) -> i32 {
+        reading.map_or(-1, |r| {
+            i32::from(r.capacity) | i32::from(r.external_power) << 8
+        })
     }
 
     /// Reverses [`Reading::pack`].
-    pub(crate) fn unpack(_packed: i32) -> Option<Self> {
-        None
+    pub(crate) fn unpack(packed: i32) -> Option<Self> {
+        (packed >= 0).then_some(Self {
+            capacity: packed as u8,
+            external_power: packed & 0x100 != 0,
+        })
     }
 }
 
 /// Decides which reading to show when the controller misses some requests.
 #[derive(Default)]
-pub(crate) struct Tracker {}
+pub(crate) struct Tracker {
+    shown: Option<Reading>,
+    misses: u8,
+}
 
 impl Tracker {
     /// Records the outcome of one request and returns the reading to show.
-    pub(crate) fn observe(&mut self, _reading: Option<Reading>) -> Option<Reading> {
-        None
+    pub(crate) fn observe(&mut self, reading: Option<Reading>) -> Option<Reading> {
+        if reading.is_some() {
+            self.misses = 0;
+            self.shown = reading;
+        } else {
+            self.misses = self.misses.saturating_add(1);
+            if self.misses >= MAX_MISSES {
+                self.shown = None;
+            }
+        }
+        self.shown
     }
 }
 
