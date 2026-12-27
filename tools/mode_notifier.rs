@@ -92,38 +92,37 @@ fn device_changes() -> io::Result<File> {
     Ok(file)
 }
 
-/// Shows a notification in place of the last one, and returns its number.
-fn notify(mode: &str, last: Option<&str>) -> io::Result<String> {
+/// Shows a notification.
+///
+/// It does not replace the last one, as KDE would not show it again.
+fn notify(mode: &str) -> io::Result<()> {
     let mut command = Command::new("notify-send");
-    command.args(["--print-id", "--transient", "--app-name=GameSir G7 Pro 8K"]);
+    command.args(["--transient", "--app-name=GameSir G7 Pro 8K"]);
     command.arg("--icon=input-gamepad");
-    if let Some(last) = last {
-        command.arg(format!("--replace-id={last}"));
-    }
     command.arg(format!("Controller: {mode} mode"));
     if mode == "Xbox" {
         // The level is known a moment after the controller has connected.
         thread::sleep(Duration::from_secs(1));
         command.args(battery().map(|battery| format!("Battery: {battery}")));
     }
-    Ok(String::from_utf8_lossy(&command.output()?.stdout)
-        .trim()
-        .to_owned())
+    let status = command.status()?;
+    if !status.success() {
+        return Err(io::Error::other(status.to_string()));
+    }
+    Ok(())
 }
 
 fn main() -> io::Result<()> {
     let mut changes = device_changes()?;
     let mut tracker = Tracker::default();
-    let mut notification = None;
     let mut message = [0; 8192];
     loop {
         let devices: Vec<_> = entries("/sys/bus/hid/devices")
             .map(|path| read(path.join("uevent")))
             .collect();
         if let Some(mode) = tracker.update(&devices) {
-            match notify(mode, notification.as_deref()) {
-                Ok(id) => notification = Some(id).filter(|id| !id.is_empty()),
-                Err(error) => eprintln!("notify-send: {error}"),
+            if let Err(error) = notify(mode) {
+                eprintln!("notify-send: {error}");
             }
         }
         loop {
