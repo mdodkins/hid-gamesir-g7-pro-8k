@@ -11,8 +11,9 @@ rm -rf "$root"
 mkdir -p "$root/modules"
 
 rustc --edition 2021 -D warnings -O -C target-feature=+crt-static -o "$root/init" tests/vm.rs
-for module in hid hid-generic uhid; do
-	cp "/lib/modules/$kver/kernel/drivers/hid/$module.ko" "$root/modules/"
+for module in hid/hid hid/hid-generic hid/uhid hid/hid-playstation \
+	leds/led-class-multicolor input/evdev; do
+	cp "/lib/modules/$kver/kernel/drivers/$module.ko" "$root/modules/"
 done
 cp src/hid_gamesir_g7_pro_8k.ko "$root/modules/"
 (cd "$root" && find . | cpio --quiet -o -H newc) > build/initramfs

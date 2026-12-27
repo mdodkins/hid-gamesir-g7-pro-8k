@@ -13,8 +13,10 @@ test: unit vm
 
 unit:
 	@mkdir -p build
-	rustc --edition 2021 -D warnings --test -o build/unit src/protocol.rs
-	./build/unit -q
+	for module in protocol dualshock4; do \
+		rustc --edition 2021 -D warnings --test -o build/$$module src/$$module.rs && \
+		build/$$module -q || exit 1; \
+	done
 
 vm: all
 	KVER=$(KVER) tests/vm.sh
