@@ -864,5 +864,6 @@ fn main() {
 
     let (total, failures) = (independent.len() + exclusive.len(), failures.into_inner());
     writeln!(&*console, "vm: {total} tests, {failures} failures").unwrap();
+    thread::sleep(Duration::from_millis(100)); // until the serial port has sent it
     exit_vm(failures == 0);
 }

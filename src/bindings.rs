@@ -21,7 +21,6 @@ pub(crate) use kernel::bindings::*;
 use kernel::ffi::{self, c_void};
 
 // Only ever used through pointers.
-type input_dev = c_void;
 type thermal_zone_device = c_void;
 
 include!("bindings_generated.rs");

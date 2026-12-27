@@ -16,42 +16,156 @@ pub(crate) struct State {
     pub(crate) timestamp: u16,
 }
 
+/// Directions of the D-pad, clockwise from the top.
+const HAT: [[i8; 2]; 8] = [
+    [0, -1],
+    [1, -1],
+    [1, 0],
+    [1, 1],
+    [0, 1],
+    [-1, 1],
+    [-1, 0],
+    [-1, -1],
+];
+
 impl State {
-    pub(crate) fn parse(_report: &[u8]) -> Option<Self> {
-        None
+    /// Reads an input report; `None` if it is of another kind.
+    pub(crate) fn parse(report: &[u8]) -> Option<Self> {
+        let report: &[u8; 64] = report.try_into().ok()?;
+        if report[0] != 0x01 {
+            return None;
+        }
+        let [x, y, rx, ry, buttons @ .., z, rz] = *report[1..].first_chunk::<9>()?;
+        let [hat, buttons @ ..] = [
+            buttons[0] & 0x0f,
+            buttons[0] >> 4,
+            buttons[1],
+            buttons[2] & 1,
+        ];
+        Some(Self {
+            axes: [x, y, rx, ry, z, rz],
+            hat: HAT.get(usize::from(hat)).copied().unwrap_or([0, 0]),
+            buttons: u16::from(buttons[0])
+                | u16::from(buttons[1]) << 4
+                | u16::from(buttons[2]) << 12,
+            timestamp: word(report, 10) as u16,
+            gyro: [13, 15, 17].map(|offset| word(report, offset)),
+            accel: [19, 21, 23].map(|offset| word(report, offset)),
+        })
+    }
+}
+
+fn word(report: &[u8], offset: usize) -> i16 {
+    i16::from_le_bytes([report[offset], report[offset + 1]])
+}
+
+/// Units per degree per second.
+pub(crate) const GYRO_RESOLUTION: i32 = 1024;
+pub(crate) const GYRO_RANGE: i32 = 2048 * GYRO_RESOLUTION;
+
+/// Units per g.
+pub(crate) const ACCEL_RESOLUTION: i32 = 8192;
+pub(crate) const ACCEL_RANGE: i32 = 4 * ACCEL_RESOLUTION;
+
+/// Maps raw values of one axis to standard units.
+#[derive(Clone, Copy)]
+struct Scale {
+    bias: i32,
+    numerator: i32,
+    denominator: i32,
+}
+
+impl Scale {
+    /// Maps the full range of raw values to `range` if the denominator is unusable.
+    fn new(bias: i32, numerator: i32, denominator: i32, range: i32) -> Self {
+        if denominator == 0 {
+            return Self {
+                bias: 0,
+                numerator: range,
+                denominator: i16::MAX.into(),
+            };
+        }
+        Self {
+            bias,
+            numerator,
+            denominator,
+        }
+    }
+
+    fn apply(self, raw: i16) -> i32 {
+        let raw = i64::from(i32::from(raw) - self.bias);
+        (raw * i64::from(self.numerator) / i64::from(self.denominator)) as i32
     }
 }
 
 /// Converts raw motion sensor values to standard units.
-pub(crate) struct Calibration;
+pub(crate) struct Calibration {
+    gyro: [Scale; 3],
+    accel: [Scale; 3],
+}
 
 impl Calibration {
-    pub(crate) fn parse(_report: &[u8]) -> Self {
-        Self
+    /// Feature report with the calibration data.
+    pub(crate) const REPORT: u8 = 0x02;
+    pub(crate) const REPORT_SIZE: usize = 37;
+
+    /// Reads the calibration report. Axes without usable data are not calibrated.
+    pub(crate) fn parse(report: &[u8]) -> Self {
+        let mut data = [0; Self::REPORT_SIZE];
+        if report.len() == data.len() {
+            data.copy_from_slice(report);
+        }
+        let value = |offset| i32::from(word(&data, offset));
+        let speed = value(19) + value(21);
+        Self {
+            gyro: [0, 1, 2].map(|axis| {
+                let bias = value(1 + 2 * axis);
+                let (plus, minus) = (value(7 + 4 * axis), value(9 + 4 * axis));
+                let range = (plus - bias).abs() + (minus - bias).abs();
+                Scale::new(0, speed * GYRO_RESOLUTION, range, GYRO_RANGE)
+            }),
+            accel: [0, 1, 2].map(|axis| {
+                let (plus, minus) = (value(23 + 4 * axis), value(25 + 4 * axis));
+                let range = plus - minus;
+                Scale::new(plus - range / 2, 2 * ACCEL_RESOLUTION, range, ACCEL_RANGE)
+            }),
+        }
     }
 
-    pub(crate) fn gyro(&self, _raw: [i16; 3]) -> [i32; 3] {
-        [0; 3]
+    /// Rotation in units of 1/[`GYRO_RESOLUTION`] degree per second.
+    pub(crate) fn gyro(&self, raw: [i16; 3]) -> [i32; 3] {
+        [0, 1, 2].map(|axis| self.gyro[axis].apply(raw[axis]))
     }
 
-    pub(crate) fn accel(&self, _raw: [i16; 3]) -> [i32; 3] {
-        [0; 3]
+    /// Acceleration in units of 1/[`ACCEL_RESOLUTION`] g.
+    pub(crate) fn accel(&self, raw: [i16; 3]) -> [i32; 3] {
+        [0, 1, 2].map(|axis| self.accel[axis].apply(raw[axis]))
     }
 }
 
-/// Turns the timestamps of reports into microseconds.
+/// Turns the timestamps of reports, in units of 16/3 microseconds, into microseconds.
 #[derive(Default)]
-pub(crate) struct Clock;
+pub(crate) struct Clock {
+    timestamp: u16,
+    microseconds: u32,
+}
 
 impl Clock {
-    pub(crate) fn advance(&mut self, _timestamp: u16) -> u32 {
-        0
+    pub(crate) fn advance(&mut self, timestamp: u16) -> u32 {
+        let elapsed = u32::from(timestamp.wrapping_sub(self.timestamp));
+        self.timestamp = timestamp;
+        self.microseconds = self.microseconds.wrapping_add((elapsed * 16 + 1) / 3);
+        self.microseconds
     }
 }
 
 /// Creates the output report that sets the motor speeds.
-pub(crate) fn rumble(_strong: u8, _weak: u8) -> [u8; 32] {
-    [0; 32]
+pub(crate) fn rumble(strong: u8, weak: u8) -> [u8; 32] {
+    let mut report = [0; 32];
+    // Some imitations expect motor speeds and light together, so the light is
+    // set as well, to the blue of the first player.
+    report[..9].copy_from_slice(&[0x05, 0x03, 0, 0, weak, strong, 0, 0, 0x40]);
+    report
 }
 
 #[cfg(test)]
@@ -134,8 +248,9 @@ mod tests {
 
     #[test]
     fn calibrates_motion_sensors() {
+        assert_eq!(CALIBRATION[0], Calibration::REPORT);
         let calibration = Calibration::parse(&CALIBRATION);
-        assert_eq!(calibration.gyro([-3, 0, 1]), [-93, 0, 29]);
+        assert_eq!(calibration.gyro([-3, 0, 1]), [-187, 0, 59]);
         assert_eq!(calibration.accel([433, 8133, -226]), [446, 7955, -223]);
     }
 

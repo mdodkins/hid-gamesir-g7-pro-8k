@@ -1,14 +1,20 @@
 # hid-gamesir-g7-pro-8k
 
-A Linux kernel driver, written in Rust, that shows the real battery level of the
-GameSir G7 Pro 8K controller.
+A Linux kernel driver, written in Rust, for the GameSir G7 Pro 8K controller. It
+puts an end to the false "5% battery" warnings.
 
-In PS4 mode the controller does not tell Linux its battery level, which then
-shows up as 5%. In Xbox mode Linux shows no level at all. This driver asks for
-the level in Xbox mode and shows it like that of any other battery, in
-`/sys/class/power_supply` and in desktop battery indicators.
+| Mode | USB ID | What this driver does |
+| --- | --- | --- |
+| Xbox | `3537:0927` (cable), `3537:0928` (dongle) | Shows the real battery level. The kernel's `xpad` driver handles the rest. |
+| PS4 | `054c:09cc` | Handles buttons, sticks, motion sensors and rumble, and shows no battery. |
 
-Buttons, sticks and rumble are still handled by the kernel's `xpad` driver.
+In PS4 mode the controller always claims to be almost empty, and gives no way to
+find out the real level. The driver takes the place of the kernel's PlayStation
+driver there and looks the same to games, but leaves out the battery, the
+touchpad and the light. Real DualShock 4 controllers have the same USB ID; they
+are told apart by the manufacturer's name and left to the PlayStation driver.
+
+Hold **View + Menu** for two seconds to switch between Xbox, Switch and PS4 mode.
 
 ## Use
 
@@ -16,18 +22,15 @@ Needs a kernel built with `CONFIG_RUST=y`, its build files, and the matching
 `rustc` and `bindgen`. Developed on Linux 7.2.9.
 
     make
-    sudo insmod src/hid_gamesir_g7_pro_8k.ko    # try it until the next reboot
+    sudo make install
+    sudo modprobe -r hid_playstation    # or restart
+    sudo modprobe hid_gamesir_g7_pro_8k
 
-    sudo make install                           # or install it permanently
-    sudo make uninstall
+From then on it loads by itself. Repeat `make` and `sudo make install` after a
+kernel update. `sudo make uninstall` removes it.
 
-Repeat `make` and `sudo make install` after a kernel update.
-
-Hold **View + Menu** for two seconds to switch the controller to Xbox mode. The
-supported USB IDs are `3537:0927` (cable) and `3537:0928` (2.4 GHz dongle).
-
-The level is requested every 30 seconds. To change that, load the module with
-`poll_interval_ms=`, for example 60000.
+In Xbox mode the level is requested every 30 seconds. To change that, set the
+module parameter `poll_interval_ms`, for example to 60000.
 
 ## Develop
 
@@ -40,12 +43,13 @@ Neither kind of test needs root or touches the running kernel.
 
 | File | Purpose |
 | --- | --- |
-| `src/hid_gamesir_g7_pro_8k.rs` | The driver; has no unsafe code of its own |
-| `src/protocol.rs` | Decoding of reports, and its unit tests |
-| `src/hid.rs`, `src/power_supply.rs` | Safe wrappers for kernel interfaces that have none yet |
-| `tests/vm.rs` | End-to-end tests |
+| `src/xbox_mode.rs`, `src/ps4_mode.rs` | The driver; has no unsafe code of its own |
+| `src/battery_report.rs`, `src/dualshock4.rs` | Decoding of reports, and unit tests |
+| `src/hid.rs`, `src/input.rs`, `src/power_supply.rs` | Safe wrappers for kernel interfaces that have none yet |
+| `tests/vm.rs` | End-to-end tests; the PlayStation driver serves as reference for PS4 mode |
+| `modprobe.conf` | Loads this driver before the PlayStation driver |
 
-## Protocol
+## Battery protocol
 
 | Direction | Report | Meaning |
 | --- | --- | --- |

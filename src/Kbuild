@@ -7,8 +7,12 @@ bindgen-items := (__)?hid_(un)?register_driver hid_open_report \
 	hid_hw_(start|stop|open|close|output_report|raw_request) \
 	power_supply_(register|unregister|changed|get_drvdata) \
 	power_supply_property_.* power_supply_type_.* \
-	POWER_SUPPLY_(STATUS|SCOPE)_.* BUS_USB
-bindgen-types := hid_.* hiddev power_supply.*
+	POWER_SUPPLY_(STATUS|SCOPE)_.* BUS_USB \
+	input_(allocate|free|register|unregister)_device input_event \
+	input_set_(abs_params|capability) input_ff_create_memless \
+	EV_(ABS|FF|KEY|MSC|SYN) ABS_(HAT0)?R?[XYZ] BTN_.* FF_RUMBLE \
+	INPUT_PROP_ACCELEROMETER MSC_TIMESTAMP SYN_REPORT
+bindgen-types := hid_.* hiddev input_.* ff_.* power_supply.*
 
 quiet_cmd_bindgen_hid = BINDGEN $@
       cmd_bindgen_hid = $(BINDGEN) $< --rust-target 1.85 --use-core \
@@ -16,7 +20,7 @@ quiet_cmd_bindgen_hid = BINDGEN $@
 	--no-derive-debug --no-recursive-allowlist \
 	$(patsubst %,--allowlist-item='%',$(bindgen-items)) \
 	$(patsubst %,--allowlist-type='%',$(bindgen-types)) \
-	--blocklist-type=hid_device_id -o $@ -- \
+	--blocklist-type='hid_device_id' -o $@ -- \
 	--target=x86_64-linux-gnu -w -std=gnu11 -fms-extensions -fshort-wchar \
 	-fno-builtin -mcmodel=kernel $(filter -D%,$(KBUILD_CFLAGS)) \
 	$(NOSTDINC_FLAGS) $(LINUXINCLUDE) $(KBUILD_CPPFLAGS) \

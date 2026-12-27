@@ -5,7 +5,7 @@
 //! C header: [`include/linux/hid.h`](srctree/include/linux/hid.h)
 
 use crate::bindings;
-use core::{marker::PhantomData, slice};
+use core::{marker::PhantomData, ops::Deref, slice};
 use kernel::{
     device,
     device_id::{IdTable, RawDeviceId},
@@ -17,24 +17,36 @@ use kernel::{
     workqueue::{self, DelayedWork, HasWork, Work, WorkItem},
 };
 
-/// Input devices, hidraw, hiddev and force feedback: `HID_CONNECT_DEFAULT`.
-const CONNECT_DEFAULT: c_uint = 1 << 0 | 1 << 2 | 1 << 3 | 1 << 5;
+/// What the HID core provides to user space for a device.
+pub(crate) struct Connect(c_uint);
+
+impl Connect {
+    /// Input devices, hidraw, hiddev and force feedback: `HID_CONNECT_DEFAULT`.
+    pub(crate) const DEFAULT: Self = Self(1 << 0 | 1 << 2 | 1 << 3 | 1 << 5);
+    /// Only hidraw, for drivers that create their own input devices.
+    pub(crate) const HIDRAW: Self = Self(1 << 2);
+}
 
 /// A HID driver, instantiated once per matching device.
 ///
 /// An instance only exists while its device is open for I/O.
-pub(crate) trait Driver: Send + Sync + Sized + 'static {
+pub(crate) trait Driver: Send + Sized + 'static {
     /// The devices to bind to.
     const IDS: &'static dyn IdTable<DeviceId, ()>;
 
-    /// Creates the state for a newly connected device.
-    fn new() -> impl PinInit<Self, Error>;
+    /// What the HID core should provide.
+    const CONNECT: Connect;
+
+    /// Whether to bind to a device from the table. If not, other drivers get it.
+    fn accepts(_device: &Device) -> bool {
+        true
+    }
+
+    /// Sets up a newly connected device. May sleep.
+    fn new(device: &Device) -> Result<Self>;
 
     /// Handles an input report. Runs in atomic context.
-    fn raw_event(&self, report: &[u8]);
-
-    /// Runs right after connecting, then again after the returned delay. May sleep.
-    fn poll(&self, device: &Device) -> Msecs;
+    fn raw_event(&mut self, report: &[u8]);
 }
 
 /// Identifies a HID device to bind to.
@@ -65,6 +77,39 @@ unsafe impl RawDeviceId for DeviceId {
 pub(crate) struct Device(Opaque<bindings::hid_device>);
 
 impl Device {
+    pub(crate) fn as_raw(&self) -> *mut bindings::hid_device {
+        self.0.get()
+    }
+
+    /// Manufacturer and product name.
+    pub(crate) fn name(&self) -> &CStr {
+        // SAFETY: The HID core terminates the name, and drivers do not change it.
+        unsafe { CStr::from_char_ptr((&raw const (*self.0.get()).name).cast()) }
+    }
+
+    /// Requests a feature report, which includes the report ID. May sleep.
+    pub(crate) fn feature_report(&self, id: u8, size: usize) -> Result<KVec<u8>> {
+        // The transport may use the buffer for DMA, so it has to be on the heap.
+        let mut buffer = KVec::from_elem(0, size, GFP_KERNEL)?;
+        // SAFETY: The device is open for I/O and the buffer has the given size.
+        let ret = unsafe {
+            bindings::hid_hw_raw_request(
+                self.0.get(),
+                id,
+                buffer.as_mut_ptr(),
+                size,
+                bindings::hid_report_type_HID_FEATURE_REPORT,
+                bindings::hid_class_request_HID_REQ_GET_REPORT,
+            )
+        };
+        to_result(ret)?;
+        // Programs using hidraw may cause answers to get mixed up.
+        if ret as usize != size || buffer[0] != id {
+            return Err(EIO);
+        }
+        Ok(buffer)
+    }
+
     /// Sends an output report, whose first byte is the report ID. May sleep.
     pub(crate) fn send_output(&self, report: &[u8]) -> Result {
         // The transport may use the buffer for DMA, so it has to be on the heap.
@@ -101,57 +146,51 @@ impl AsRef<device::Device> for Device {
     }
 }
 
-/// A driver instance together with the device it is bound to.
-#[pin_data]
-struct Bound<T: Driver> {
-    device: *mut bindings::hid_device,
-    #[pin]
-    work: DelayedWork<Self>,
-    #[pin]
-    driver: T,
+/// Something to do for a device outside of atomic context.
+pub(crate) trait Job: Send + Sync + 'static {
+    /// Does the job. If this returns a delay, it runs again after that. May sleep.
+    fn run(&self, device: &Device) -> Option<Msecs>;
 }
 
-// SAFETY: HID devices may be used from any thread, and `T` is `Send`.
-unsafe impl<T: Driver> Send for Bound<T> {}
-// SAFETY: HID devices may be used from any thread, and `T` is `Sync`.
-unsafe impl<T: Driver> Sync for Bound<T> {}
+/// Runs a [`Job`] whenever it is woken up, until dropped.
+///
+/// To be kept in a [`Driver`], so that it is dropped before the device is closed.
+pub(crate) struct Task<J: Job>(Waker<J>);
 
-workqueue::impl_has_delayed_work! {
-    impl{T: Driver} HasDelayedWork<Self> for Bound<T> { self.work }
-}
+impl<J: Job> Task<J> {
+    /// Prepares a job; it does not run before it is woken up.
+    pub(crate) fn new(device: &Device, job: impl PinInit<J, Error>) -> Result<Self> {
+        let inner = try_pin_init!(Inner {
+            device: device.as_raw(),
+            work <- kernel::new_delayed_work!("Task::work"),
+            job <- job,
+        });
+        Ok(Self(Waker(Arc::pin_init(inner, GFP_KERNEL)?)))
+    }
 
-impl<T: Driver> WorkItem for Bound<T> {
-    type Pointer = Arc<Self>;
-
-    fn run(this: Arc<Self>) {
-        // SAFETY: `remove` waits for this function before it closes the device.
-        let device = unsafe { &*this.device.cast::<Device>() };
-        let delay = this.driver.poll(device);
-        this.schedule(delay);
+    /// Creates a handle that wakes up the job. It has no effect once the task is dropped.
+    pub(crate) fn waker(&self) -> Waker<J> {
+        Waker(self.0 .0.clone())
     }
 }
 
-impl<T: Driver> Bound<T> {
-    fn new(device: *mut bindings::hid_device) -> impl PinInit<Self, Error> {
-        try_pin_init!(Self {
-            device,
-            work <- kernel::new_delayed_work!("Bound::work"),
-            driver <- T::new(),
-        })
-    }
+impl<J: Job> Deref for Task<J> {
+    type Target = Waker<J>;
 
-    fn schedule(self: Arc<Self>, delay: Msecs) {
-        // This only fails once `cancel` was called, when polling has to end anyway.
-        let _ = workqueue::system_freezable_power_efficient()
-            .enqueue_delayed(self, msecs_to_jiffies(delay));
+    fn deref(&self) -> &Waker<J> {
+        &self.0
     }
+}
 
-    /// Stops polling for good, waiting for `poll` to return if it is running.
-    fn cancel(self: &Arc<Self>) {
-        let this = Arc::as_ptr(self);
-        // SAFETY: `this` is valid, and its work item is part of a `delayed_work`.
+impl<J: Job> Drop for Task<J> {
+    /// Waits for the job to finish if it is running.
+    fn drop(&mut self) {
+        let inner = Arc::as_ptr(&self.0 .0);
+        // SAFETY: `inner` is valid, and its work item is part of a `delayed_work`.
         let was_pending = unsafe {
-            let work = Work::raw_get(<Self as HasWork<Self>>::raw_get_work(this.cast_mut()));
+            let work = Work::raw_get(<Inner<J> as HasWork<Inner<J>>>::raw_get_work(
+                inner.cast_mut(),
+            ));
             bindings::disable_delayed_work_sync(kernel::container_of!(
                 work,
                 bindings::delayed_work,
@@ -160,7 +199,63 @@ impl<T: Driver> Bound<T> {
         };
         if was_pending {
             // SAFETY: The queue owned a reference, which `run` will now never reclaim.
-            drop(unsafe { Arc::from_raw(this) });
+            drop(unsafe { Arc::from_raw(inner) });
+        }
+    }
+}
+
+/// Gives access to the [`Job`] of a [`Task`], and wakes it up.
+pub(crate) struct Waker<J: Job>(Arc<Inner<J>>);
+
+impl<J: Job> Waker<J> {
+    /// Makes the job run soon, and once more if it is running. Works in atomic context.
+    pub(crate) fn wake(&self) {
+        Inner::schedule(self.0.clone(), 0);
+    }
+}
+
+impl<J: Job> Deref for Waker<J> {
+    type Target = J;
+
+    fn deref(&self) -> &J {
+        &self.0.job
+    }
+}
+
+#[pin_data]
+struct Inner<J: Job> {
+    device: *mut bindings::hid_device,
+    #[pin]
+    work: DelayedWork<Self>,
+    #[pin]
+    job: J,
+}
+
+// SAFETY: HID devices may be used from any thread, and `J` is `Send`.
+unsafe impl<J: Job> Send for Inner<J> {}
+// SAFETY: HID devices may be used from any thread, and `J` is `Sync`.
+unsafe impl<J: Job> Sync for Inner<J> {}
+
+workqueue::impl_has_delayed_work! {
+    impl{J: Job} HasDelayedWork<Self> for Inner<J> { self.work }
+}
+
+impl<J: Job> Inner<J> {
+    fn schedule(self: Arc<Self>, delay: Msecs) {
+        // This fails if the job is about to run anyway, or once the task is dropped.
+        let _ = workqueue::system_freezable_power_efficient()
+            .enqueue_delayed(self, msecs_to_jiffies(delay));
+    }
+}
+
+impl<J: Job> WorkItem for Inner<J> {
+    type Pointer = Arc<Self>;
+
+    fn run(this: Arc<Self>) {
+        // SAFETY: The task waits for this function before the device is closed.
+        let device = unsafe { &*this.device.cast::<Device>() };
+        if let Some(delay) = this.job.run(device) {
+            this.schedule(delay);
         }
     }
 }
@@ -192,6 +287,7 @@ impl<T: Driver> Registration<T> {
                     slot.write_bytes(0, 1);
                     (*slot).name = name.as_char_ptr();
                     (*slot).id_table = T::IDS.as_ptr();
+                    (*slot).match_ = Some(Self::matches);
                     (*slot).probe = Some(Self::probe);
                     (*slot).remove = Some(Self::remove);
                     (*slot).raw_event = Some(Self::raw_event);
@@ -202,6 +298,11 @@ impl<T: Driver> Registration<T> {
         })
     }
 
+    extern "C" fn matches(device: *mut bindings::hid_device, only_generic: bool) -> bool {
+        // SAFETY: The HID core passes a valid device.
+        !only_generic && T::accepts(unsafe { &*device.cast::<Device>() })
+    }
+
     extern "C" fn probe(
         device: *mut bindings::hid_device,
         _id: *const bindings::hid_device_id,
@@ -210,7 +311,7 @@ impl<T: Driver> Registration<T> {
             // SAFETY: The HID core passes a valid device, here and in every call below.
             to_result(unsafe { bindings::hid_open_report(device) })?;
             // SAFETY: The report descriptor was parsed.
-            to_result(unsafe { bindings::hid_hw_start(device, CONNECT_DEFAULT) })?;
+            to_result(unsafe { bindings::hid_hw_start(device, T::CONNECT.0) })?;
             // SAFETY: The device was started.
             let stop = ScopeGuard::new(|| unsafe { bindings::hid_hw_stop(device) });
             // SAFETY: The device was started.
@@ -218,10 +319,11 @@ impl<T: Driver> Registration<T> {
             // SAFETY: The device was opened.
             let close = ScopeGuard::new(|| unsafe { bindings::hid_hw_close(device) });
 
-            let bound = Arc::pin_init(Bound::<T>::new(device), GFP_KERNEL)?;
-            bound.clone().schedule(0);
+            // SAFETY: The device is open, and `remove` drops the driver before closing it.
+            let driver = T::new(unsafe { &*device.cast::<Device>() })?;
+            let driver = KBox::new(driver, GFP_KERNEL)?;
             // SAFETY: The driver data belongs to us while bound; `remove` takes it back.
-            unsafe { (*device).dev.driver_data = bound.into_raw().cast_mut().cast() };
+            unsafe { (*device).dev.driver_data = KBox::into_raw(driver).cast() };
 
             close.dismiss();
             stop.dismiss();
@@ -232,9 +334,7 @@ impl<T: Driver> Registration<T> {
     extern "C" fn remove(device: *mut bindings::hid_device) {
         // SAFETY: `probe` succeeded and stored this pointer. The HID core runs
         // neither `raw_event` during this function, nor anything after it.
-        let bound = unsafe { Arc::from_raw((*device).dev.driver_data.cast::<Bound<T>>()) };
-        bound.cancel();
-        drop(bound);
+        drop(unsafe { KBox::from_raw((*device).dev.driver_data.cast::<T>()) });
         // SAFETY: `probe` opened and started the device, and nothing uses it any more.
         unsafe {
             bindings::hid_hw_close(device);
@@ -248,12 +348,11 @@ impl<T: Driver> Registration<T> {
         data: *mut u8,
         size: c_int,
     ) -> c_int {
-        // SAFETY: The HID core only calls this between `probe` and `remove`.
-        let bound = unsafe { &*(*device).dev.driver_data.cast::<Bound<T>>() };
+        // SAFETY: The HID core only calls this between `probe` and `remove`, and
+        // never twice at the same time, so nothing else uses the driver data.
+        let driver = unsafe { &mut *(*device).dev.driver_data.cast::<T>() };
         // SAFETY: The HID core passes a buffer of the given, non-negative size.
-        bound
-            .driver
-            .raw_event(unsafe { slice::from_raw_parts(data, size as usize) });
+        driver.raw_event(unsafe { slice::from_raw_parts(data, size as usize) });
         0
     }
 }
