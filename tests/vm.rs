@@ -61,7 +61,11 @@ impl Controller {
     fn plug_in(product: u32, reply: Reply) -> Self {
         static SERIAL: AtomicU32 = AtomicU32::new(0);
         let uniq = format!("test-{}", SERIAL.fetch_add(1, Ordering::Relaxed));
-        let device = OpenOptions::new().read(true).write(true).open("/dev/uhid").unwrap();
+        let device = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/uhid")
+            .unwrap();
         let device = Arc::new(device);
         let reply = Arc::new(Mutex::new(reply));
         let keepalives = Arc::new(AtomicU32::new(0));
@@ -87,13 +91,24 @@ impl Controller {
         });
 
         let path = eventually("device in sysfs", || {
-            fs::read_dir("/sys/bus/hid/devices").ok()?.flatten().map(|e| e.path()).find(|path| {
-                let uevent = fs::read_to_string(path.join("uevent")).unwrap_or_default();
-                uevent.lines().any(|line| line == format!("HID_UNIQ={uniq}"))
-                    && path.join("driver").exists()
-            })
+            fs::read_dir("/sys/bus/hid/devices")
+                .ok()?
+                .flatten()
+                .map(|e| e.path())
+                .find(|path| {
+                    let uevent = fs::read_to_string(path.join("uevent")).unwrap_or_default();
+                    uevent
+                        .lines()
+                        .any(|line| line == format!("HID_UNIQ={uniq}"))
+                        && path.join("driver").exists()
+                })
         });
-        Self { device, reply, keepalives, path }
+        Self {
+            device,
+            reply,
+            keepalives,
+            path,
+        }
     }
 
     /// Like the real controller, says nothing unless it gets a keepalive.
@@ -108,7 +123,11 @@ impl Controller {
                 continue;
             }
             keepalives.fetch_add(1, Ordering::Relaxed);
-            let Reply::Level { percent, external_power } = *reply.lock().unwrap() else {
+            let Reply::Level {
+                percent,
+                external_power,
+            } = *reply.lock().unwrap()
+            else {
                 continue;
             };
             let mut report = [0; 64];
@@ -137,7 +156,13 @@ impl Controller {
     }
 
     fn battery(&self) -> Option<PathBuf> {
-        Some(fs::read_dir(self.path.join("power_supply")).ok()?.next()?.ok()?.path())
+        Some(
+            fs::read_dir(self.path.join("power_supply"))
+                .ok()?
+                .next()?
+                .ok()?
+                .path(),
+        )
     }
 
     /// Reads a battery property; `None` if missing or if reading it fails.
@@ -156,7 +181,9 @@ impl Controller {
 
 impl Drop for Controller {
     fn drop(&mut self) {
-        (&*self.device).write_all(&uhid::DESTROY.to_ne_bytes()).unwrap();
+        (&*self.device)
+            .write_all(&uhid::DESTROY.to_ne_bytes())
+            .unwrap();
         // The driver must be completely gone once the device is.
         eventually("device removal", || (!self.path.exists()).then_some(()));
     }
@@ -180,16 +207,25 @@ fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
 }
 
 fn discharging(percent: u8) -> Reply {
-    Reply::Level { percent, external_power: false }
+    Reply::Level {
+        percent,
+        external_power: false,
+    }
 }
 
 fn on_cable(percent: u8) -> Reply {
-    Reply::Level { percent, external_power: true }
+    Reply::Level {
+        percent,
+        external_power: true,
+    }
 }
 
 fn binds_only_to_the_controller_in_xbox_mode() {
     for product in [WIRED, WIRELESS] {
-        assert_eq!(Controller::plug_in(product, Reply::Silence).driver(), DRIVER);
+        assert_eq!(
+            Controller::plug_in(product, Reply::Silence).driver(),
+            DRIVER
+        );
     }
     let dongle = Controller::plug_in(IDLE_DONGLE, Reply::Silence);
     assert_eq!(dongle.driver(), "hid-generic");
@@ -226,7 +262,9 @@ fn describes_the_battery() {
 
 fn shows_no_battery_until_the_level_is_known() {
     let pad = Controller::plug_in(WIRELESS, Reply::Silence);
-    eventually("two requests", || (pad.keepalives.load(Ordering::Relaxed) >= 2).then_some(()));
+    eventually("two requests", || {
+        (pad.keepalives.load(Ordering::Relaxed) >= 2).then_some(())
+    });
     assert_eq!(pad.battery(), None);
     pad.set(discharging(200)); // not a valid percentage
     thread::sleep(3 * POLL);
@@ -263,22 +301,30 @@ fn leaves_hidraw_and_input_available() {
 }
 
 fn survives_unplugging_at_any_moment() {
-    for delay in (0..600).step_by(25) {
-        let pad = Controller::plug_in(WIRELESS, discharging(50));
-        thread::sleep(Duration::from_millis(delay));
-        drop(pad);
-    }
+    thread::scope(|scope| {
+        for delay in (0..1000).step_by(25) {
+            scope.spawn(move || {
+                let pad = Controller::plug_in(WIRELESS, discharging(50));
+                thread::sleep(Duration::from_millis(delay));
+                drop(pad);
+            });
+        }
+    });
 }
 
 fn survives_unloading_while_in_use() {
-    for delay in [0, 10, 100, 300, 700] {
+    // By the time of unloading, the controllers are in different stages of polling.
+    let pads = [400, 200, 90, 10, 0].map(|delay| {
         let pad = Controller::plug_in(WIRELESS, discharging(50));
         thread::sleep(Duration::from_millis(delay));
-        unload(DRIVER);
-        assert_eq!(pad.battery(), None);
-        load_driver();
-        eventually("rebinding", || (pad.driver() == DRIVER).then_some(()));
+        pad
+    });
+    unload(DRIVER);
+    assert!(pads.iter().all(|pad| pad.battery().is_none()));
+    load_driver();
+    for pad in &pads {
         pad.expect(Some("50"), "Discharging");
+        assert_eq!(pad.driver(), DRIVER);
     }
 }
 
@@ -287,7 +333,14 @@ fn kernel_log_is_clean() {
     // SAFETY: Reads the kernel log (SYSLOG_ACTION_READ_ALL) into a buffer of the given size.
     let size = unsafe { klogctl(3, buffer.as_mut_ptr().cast(), buffer.len() as c_int) };
     let log = String::from_utf8_lossy(&buffer[..size as usize]).into_owned();
-    for bad in ["BUG:", "WARNING:", "Oops", "Call Trace", "refcount_t", "use-after-free"] {
+    for bad in [
+        "BUG:",
+        "WARNING:",
+        "Oops",
+        "Call Trace",
+        "refcount_t",
+        "use-after-free",
+    ] {
         let line = log.lines().find(|line| line.contains(bad));
         assert_eq!(line, None, "kernel log contains {bad:?}");
     }
@@ -311,7 +364,12 @@ fn load(name: &str, parameters: &str) {
     let parameters = CString::new(parameters).unwrap();
     // SAFETY: Passes a valid file descriptor and string.
     let ret = unsafe { syscall(SYS_FINIT_MODULE, file.as_raw_fd(), parameters.as_ptr(), 0) };
-    assert_eq!(ret, 0, "loading {name}: {}", std::io::Error::last_os_error());
+    assert_eq!(
+        ret,
+        0,
+        "loading {name}: {}",
+        std::io::Error::last_os_error()
+    );
 }
 
 fn load_driver() {
@@ -331,8 +389,15 @@ fn mount_all() {
         fs::create_dir_all(target).unwrap();
         let [kind, target] = [kind, target].map(|s| CString::new(s).unwrap());
         // SAFETY: All pointers are valid strings; these file systems take no data.
-        let ret =
-            unsafe { mount(kind.as_ptr(), target.as_ptr(), kind.as_ptr(), 0, std::ptr::null()) };
+        let ret = unsafe {
+            mount(
+                kind.as_ptr(),
+                target.as_ptr(),
+                kind.as_ptr(),
+                0,
+                std::ptr::null(),
+            )
+        };
         assert_eq!(ret, 0);
     }
 }
@@ -368,17 +433,35 @@ fn main() {
 
     type Test = (&'static str, fn());
     let independent: &[Test] = &[
-        ("binds only to the controller in Xbox mode", binds_only_to_the_controller_in_xbox_mode),
+        (
+            "binds only to the controller in Xbox mode",
+            binds_only_to_the_controller_in_xbox_mode,
+        ),
         ("shows level and status", shows_level_and_status),
         ("describes the battery", describes_the_battery),
-        ("shows no battery until the level is known", shows_no_battery_until_the_level_is_known),
-        ("reports unknown when silent", reports_unknown_when_the_controller_falls_silent),
+        (
+            "shows no battery until the level is known",
+            shows_no_battery_until_the_level_is_known,
+        ),
+        (
+            "reports unknown when silent",
+            reports_unknown_when_the_controller_falls_silent,
+        ),
         ("keeps two controllers apart", keeps_two_controllers_apart),
-        ("leaves hidraw and input available", leaves_hidraw_and_input_available),
-        ("survives unplugging at any moment", survives_unplugging_at_any_moment),
+        (
+            "leaves hidraw and input available",
+            leaves_hidraw_and_input_available,
+        ),
+        (
+            "survives unplugging at any moment",
+            survives_unplugging_at_any_moment,
+        ),
     ];
     let exclusive: &[Test] = &[
-        ("survives unloading while in use", survives_unloading_while_in_use),
+        (
+            "survives unloading while in use",
+            survives_unloading_while_in_use,
+        ),
         ("kernel log is clean", kernel_log_is_clean),
     ];
 
@@ -386,7 +469,12 @@ fn main() {
     let run = |&(name, test): &Test| {
         let passed = panic::catch_unwind(test).is_ok();
         failures.fetch_add((!passed).into(), Ordering::Relaxed);
-        writeln!(&*console, "{} {name}", if passed { "ok    " } else { "FAILED" }).unwrap();
+        writeln!(
+            &*console,
+            "{} {name}",
+            if passed { "ok    " } else { "FAILED" }
+        )
+        .unwrap();
     };
     thread::scope(|scope| {
         for test in independent {

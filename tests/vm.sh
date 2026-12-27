@@ -22,7 +22,7 @@ timeout 120 qemu-system-x86_64 -accel kvm -cpu host -smp 4 -m 512 \
 	-nodefaults -no-reboot -display none -serial stdio \
 	-device isa-debug-exit,iobase=0xf4,iosize=4 \
 	-kernel "${KERNEL:-/boot/vmlinuz-$kver}" -initrd build/initramfs \
-	-append "console=ttyS0 loglevel=4 panic=-1 oops=panic" || status=$?
+	-append "console=ttyS0 loglevel=3 panic=-1 oops=panic" || status=$?
 
 # isa-debug-exit ends QEMU with (value << 1) | 1, so 1 means success.
 [ "$status" -eq 1 ]

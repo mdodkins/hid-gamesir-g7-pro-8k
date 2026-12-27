@@ -108,7 +108,10 @@ mod tests {
     ];
 
     fn reading(capacity: u8, external_power: bool) -> Reading {
-        Reading { capacity, external_power }
+        Reading {
+            capacity,
+            external_power,
+        }
     }
 
     fn wireless_with(index: usize, value: u8) -> [u8; REPORT_SIZE] {
